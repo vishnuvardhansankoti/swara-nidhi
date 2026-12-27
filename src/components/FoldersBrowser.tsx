@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import type { FolderNode } from '../state/folderTree'
-import type { IndexedDBTrackRecord } from '../types'
+import type { IndexedDBLyricsOnlyRecord, IndexedDBTrackRecord } from '../types'
 
 interface Props {
   tree: FolderNode[]
   tracksById: Map<string, IndexedDBTrackRecord>
+  lyricsOnlyById: Map<string, IndexedDBLyricsOnlyRecord>
   currentTrackId: string | null
   onPlay: (trackIds: string[], startTrackId: string) => void
   onShuffleFolder: (trackIds: string[]) => void
+  onOpenLyricsOnly: (entry: IndexedDBLyricsOnlyRecord) => void
 }
 
 function formatDuration(seconds: number | null): string {
@@ -17,7 +19,15 @@ function formatDuration(seconds: number | null): string {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
-export function FoldersBrowser({ tree, tracksById, currentTrackId, onPlay, onShuffleFolder }: Props) {
+export function FoldersBrowser({
+  tree,
+  tracksById,
+  lyricsOnlyById,
+  currentTrackId,
+  onPlay,
+  onShuffleFolder,
+  onOpenLyricsOnly,
+}: Props) {
   const [path, setPath] = useState<FolderNode[]>([])
 
   if (tree.length === 0) {
@@ -31,6 +41,9 @@ export function FoldersBrowser({ tree, tracksById, currentTrackId, onPlay, onShu
   const current = path.at(-1) ?? null
   const folders = current ? current.children : tree
   const directTracks = current ? current.trackIds.map((id) => tracksById.get(id)).filter((t) => t != null) : []
+  const directLyricsOnly = current
+    ? current.lyricsOnlyIds.map((id) => lyricsOnlyById.get(id)).filter((e) => e != null)
+    : []
 
   return (
     <div>
@@ -117,6 +130,21 @@ export function FoldersBrowser({ tree, tracksById, currentTrackId, onPlay, onShu
             </li>
           )
         })}
+
+        {directLyricsOnly.map((entry) => (
+          <li
+            key={entry.id}
+            onClick={() => onOpenLyricsOnly(entry)}
+            className={`flex cursor-pointer items-center gap-3 px-4 py-2 hover:bg-slate-800/60 ${
+              entry.availability === 'unavailable' ? 'opacity-40' : ''
+            }`}
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded bg-slate-700 text-lg">📄</div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm text-slate-100">{entry.name}</p>
+            </div>
+          </li>
+        ))}
       </ul>
     </div>
   )

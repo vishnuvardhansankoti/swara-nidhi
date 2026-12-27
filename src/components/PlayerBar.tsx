@@ -13,6 +13,9 @@ interface Props {
   onVolume: (v: number) => void
   onToggleShuffle: () => void
   onSetRepeat: (mode: RepeatMode) => void
+  lyricsAvailable: boolean
+  lyricsPanelVisible: boolean
+  onToggleLyrics: () => void
 }
 
 function formatTime(seconds: number): string {
@@ -34,6 +37,9 @@ export function PlayerBar({
   onVolume,
   onToggleShuffle,
   onSetRepeat,
+  lyricsAvailable,
+  lyricsPanelVisible,
+  onToggleLyrics,
 }: Props) {
   const duration = currentTrack?.tags.durationSeconds ?? 0
 
@@ -76,6 +82,15 @@ export function PlayerBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
+          {lyricsAvailable && (
+            <button
+              onClick={onToggleLyrics}
+              className={`text-lg ${lyricsPanelVisible ? 'text-emerald-400' : 'text-slate-500'}`}
+              title={lyricsPanelVisible ? 'Hide lyrics' : 'Show lyrics'}
+            >
+              📄
+            </button>
+          )}
           <button
             onClick={onToggleShuffle}
             className={`text-lg ${session.shuffle ? 'text-emerald-400' : 'text-slate-500'}`}

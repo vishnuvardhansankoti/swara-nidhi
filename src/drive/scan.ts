@@ -1,5 +1,11 @@
 import { driveFetch, DriveApiError, withRateLimitBackoff } from './driveFetch'
-import { LARGE_FILE_THRESHOLD_BYTES, type DriveFolderNode, type Track } from '../types'
+import {
+  LARGE_FILE_THRESHOLD_BYTES,
+  type DriveFolderNode,
+  type LyricsExtension,
+  type LyricsOnlyEntry,
+  type Track,
+} from '../types'
 
 const FILES_ENDPOINT = 'https://www.googleapis.com/drive/v3/files'
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
@@ -27,7 +33,8 @@ async function listChildren(folderId: string, onRetry?: (attempt: number, delayM
     url.searchParams.set(
       'q',
       `'${folderId}' in parents and trashed = false and ` +
-        `(mimeType = '${FOLDER_MIME}' or mimeType contains 'audio/')`,
+        `(mimeType = '${FOLDER_MIME}' or mimeType contains 'audio/' or ` +
+        `mimeType = 'text/plain' or mimeType = 'application/octet-stream')`,
     )
     url.searchParams.set('fields', 'nextPageToken,files(id,name,mimeType,size,parents,modifiedTime)')
     url.searchParams.set('pageSize', '1000')
@@ -49,9 +56,21 @@ async function listChildren(folderId: string, onRetry?: (attempt: number, delayM
   return results
 }
 
+/** Splits "01 Track.mp3" into { base: "01 Track", ext: "mp3" } (ext lowercased, null if no dot). */
+function splitExtension(filename: string): { base: string; ext: string | null } {
+  const idx = filename.lastIndexOf('.')
+  if (idx <= 0) return { base: filename, ext: null }
+  return { base: filename.slice(0, idx), ext: filename.slice(idx + 1).toLowerCase() }
+}
+
+function isLyricsExtension(ext: string | null): ext is LyricsExtension {
+  return ext === 'txt' || ext === 'lrc'
+}
+
 export interface ScanResult {
   folders: DriveFolderNode[]
   tracks: Track[]
+  lyricsOnly: LyricsOnlyEntry[]
 }
 
 export interface ScanOptions {
@@ -61,7 +80,8 @@ export interface ScanOptions {
 
 /**
  * Recursively walks a Drive folder tree (BFS) starting at rootFolderId,
- * collecting subfolders and audio files. See PRD.md section 4.2.
+ * collecting subfolders, audio files, and their optional lyrics companions
+ * (PRD.md §9.2). See PRD.md section 4.2.
  */
 export async function scanRootFolder(
   rootFolderId: string,
@@ -72,7 +92,8 @@ export async function scanRootFolder(
   const folders: DriveFolderNode[] = [
     { id: rootFolderId, name: rootFolderName, parentId: null, isRoot: true, modifiedTime: new Date().toISOString() },
   ]
-  const rawTracks: { file: RawDriveFile; parentFolderId: string }[] = []
+  const rawTracks: { file: RawDriveFile; parentFolderId: string; base: string }[] = []
+  const rawLyrics: { file: RawDriveFile; parentFolderId: string; base: string; ext: LyricsExtension }[] = []
   let foldersScanned = 0
 
   while (worklist.length > 0) {
@@ -84,8 +105,18 @@ export async function scanRootFolder(
       if (f.mimeType === FOLDER_MIME) {
         folders.push({ id: f.id, name: f.name, parentId: folderId, isRoot: false, modifiedTime: f.modifiedTime })
         worklist.push(f.id)
-      } else {
-        rawTracks.push({ file: f, parentFolderId: folderId })
+        continue
+      }
+
+      const { base, ext } = splitExtension(f.name)
+      if (f.mimeType.includes('audio/')) {
+        rawTracks.push({ file: f, parentFolderId: folderId, base })
+      } else if (isLyricsExtension(ext)) {
+        // `text/plain`/`application/octet-stream` in the query above are only a coarse
+        // pre-filter — Drive has no registered mimeType for .lrc, so matching is done by
+        // filename extension (PRD.md §9.3). Anything else matching that coarse filter
+        // (a stray non-.txt/.lrc file) falls through and is discarded, not indexed.
+        rawLyrics.push({ file: f, parentFolderId: folderId, base, ext })
       }
     }
     opts.onProgress?.(foldersScanned, rawTracks.length)
@@ -102,8 +133,22 @@ export async function scanRootFolder(
     return path
   }
 
-  const tracks: Track[] = rawTracks.map(({ file, parentFolderId }) => {
+  // Pair lyrics to audio by same-folder + same-base-filename (PRD.md §9.2). If a base name
+  // has both a .txt and a .lrc companion, .txt wins — only its content is used.
+  const lyricsByKey = new Map<string, { file: RawDriveFile; parentFolderId: string; ext: LyricsExtension }>()
+  for (const { file, parentFolderId, base, ext } of rawLyrics) {
+    const key = `${parentFolderId}::${base}`
+    const existing = lyricsByKey.get(key)
+    if (!existing || (existing.ext === 'lrc' && ext === 'txt')) {
+      lyricsByKey.set(key, { file, parentFolderId, ext })
+    }
+  }
+
+  const consumedLyricsKeys = new Set(rawTracks.map((t) => `${t.parentFolderId}::${t.base}`))
+
+  const tracks: Track[] = rawTracks.map(({ file, parentFolderId, base }) => {
     const sizeBytes = file.size ? Number(file.size) : 0
+    const lyricsMatch = lyricsByKey.get(`${parentFolderId}::${base}`)
     return {
       id: file.id,
       name: file.name,
@@ -122,10 +167,24 @@ export async function scanRootFolder(
         albumArtDataUrl: null,
         tagExtractionStatus: 'pending',
       },
+      lyricsFileId: lyricsMatch?.file.id ?? null,
+      lyricsFileExtension: lyricsMatch?.ext ?? null,
     }
   })
 
-  return { folders, tracks }
+  const lyricsOnly: LyricsOnlyEntry[] = [...lyricsByKey.entries()]
+    .filter(([key]) => !consumedLyricsKeys.has(key))
+    .map(([, { file, parentFolderId, ext }]) => ({
+      id: file.id,
+      name: file.name,
+      parentFolderId,
+      folderPath: folderPathOf(parentFolderId),
+      modifiedTime: file.modifiedTime,
+      availability: 'available',
+      lyricsFileExtension: ext,
+    }))
+
+  return { folders, tracks, lyricsOnly }
 }
 
 /** Validates a pasted folder ID resolves to an accessible Drive folder before adding it as a root. */

@@ -10,6 +10,10 @@ import {
   putScanState,
   getAllScanStates,
   deleteRoot,
+  getAllLyricsOnly,
+  getLyricsOnlyForRoot,
+  putLyricsOnly,
+  deleteLyricsOnlyByIds,
 } from '../db/indexedDb'
 import {
   loadRootFolders,
@@ -17,13 +21,14 @@ import {
   removeRootFolder as persistRemoveRoot,
   type RootFolderConfig,
 } from '../db/rootFolders'
-import type { IndexedDBTrackRecord, ScanState } from '../types'
+import type { IndexedDBLyricsOnlyRecord, IndexedDBTrackRecord, ScanState } from '../types'
 
 type RootFolderConfigLocal = RootFolderConfig
 
 export interface LibraryState {
   roots: RootFolderConfigLocal[]
   tracks: IndexedDBTrackRecord[]
+  lyricsOnly: IndexedDBLyricsOnlyRecord[]
   scanStates: Record<string, ScanState>
   addRoot: (pastedUrl: string) => Promise<void>
   rescanRoot: (rootFolderId: string) => Promise<void>
@@ -37,12 +42,14 @@ export function useLibrary(): LibraryState {
   // the sign-in gate can decide whether to show cached content (see App.tsx).
   const [roots, setRoots] = useState<RootFolderConfigLocal[]>(() => loadRootFolders())
   const [tracks, setTracks] = useState<IndexedDBTrackRecord[]>([])
+  const [lyricsOnly, setLyricsOnly] = useState<IndexedDBLyricsOnlyRecord[]>([])
   const [scanStates, setScanStates] = useState<Record<string, ScanState>>({})
   const [error, setError] = useState<string | null>(null)
   const tagCancelRef = useRef<{ cancel: () => void } | null>(null)
 
   useEffect(() => {
     getAllTracks().then(setTracks)
+    getAllLyricsOnly().then(setLyricsOnly)
     getAllScanStates().then((states) => {
       setScanStates(Object.fromEntries(states.map((s) => [s.rootFolderId, s])))
     })
@@ -66,12 +73,19 @@ export function useLibrary(): LibraryState {
       try {
         const existing = await getTracksForRoot(rootFolderId)
         const existingById = new Map(existing.map((t) => [t.id, t]))
+        const existingLyricsOnly = await getLyricsOnlyForRoot(rootFolderId)
 
-        const { folders, tracks: scanned } = await scanRootFolder(rootFolderId, root.name)
+        const { folders, tracks: scanned, lyricsOnly: scannedLyricsOnly } = await scanRootFolder(rootFolderId, root.name)
 
         const scannedIds = new Set(scanned.map((t) => t.id))
         const staleIds = existing.filter((t) => !scannedIds.has(t.id)).map((t) => t.id)
         if (staleIds.length) await deleteTracksByIds(staleIds)
+
+        const scannedLyricsOnlyIds = new Set(scannedLyricsOnly.map((l) => l.id))
+        const staleLyricsOnlyIds = existingLyricsOnly
+          .filter((l) => !scannedLyricsOnlyIds.has(l.id))
+          .map((l) => l.id)
+        if (staleLyricsOnlyIds.length) await deleteLyricsOnlyByIds(staleLyricsOnlyIds)
 
         const toExtractTags = scanned.filter((t) => {
           const prev = existingById.get(t.id)
@@ -84,12 +98,19 @@ export function useLibrary(): LibraryState {
           return { ...t, rootFolderId, tags: needsExtraction ? t.tags : prev!.tags }
         })
 
+        const mergedLyricsOnly: IndexedDBLyricsOnlyRecord[] = scannedLyricsOnly.map((l) => ({ ...l, rootFolderId }))
+
         await putFolders(rootFolderId, folders)
         await putTracks(merged)
+        await putLyricsOnly(mergedLyricsOnly)
 
         setTracks((prev) => {
           const others = prev.filter((t) => t.rootFolderId !== rootFolderId)
           return [...others, ...merged]
+        })
+        setLyricsOnly((prev) => {
+          const others = prev.filter((l) => l.rootFolderId !== rootFolderId)
+          return [...others, ...mergedLyricsOnly]
         })
 
         await updateScanState({
@@ -142,11 +163,12 @@ export function useLibrary(): LibraryState {
     setRoots(persistRemoveRoot(rootFolderId))
     await deleteRoot(rootFolderId)
     setTracks((prev) => prev.filter((t) => t.rootFolderId !== rootFolderId))
+    setLyricsOnly((prev) => prev.filter((l) => l.rootFolderId !== rootFolderId))
     setScanStates((prev) => {
       const { [rootFolderId]: _removed, ...rest } = prev
       return rest
     })
   }, [])
 
-  return { roots, tracks, scanStates, addRoot, rescanRoot, removeRoot, error }
+  return { roots, tracks, lyricsOnly, scanStates, addRoot, rescanRoot, removeRoot, error }
 }

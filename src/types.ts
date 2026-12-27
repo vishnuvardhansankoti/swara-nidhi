@@ -25,6 +25,8 @@ export interface TrackTags {
   tagExtractionStatus: 'pending' | 'success' | 'no-tags-found' | 'failed'
 }
 
+export type LyricsExtension = 'txt' | 'lrc'
+
 export interface Track {
   id: string // Drive file ID
   name: string // raw Drive filename, fallback display
@@ -36,6 +38,20 @@ export interface Track {
   isLargeFile: boolean // sizeBytes > LARGE_FILE_THRESHOLD_BYTES
   availability: 'available' | 'unavailable'
   tags: TrackTags
+  // v1.1 — PRD.md §9.4: paired by same-folder + same-base-filename; .txt wins over .lrc if both exist
+  lyricsFileId: string | null
+  lyricsFileExtension: LyricsExtension | null
+}
+
+// v1.1 — PRD.md §9.4: a .txt/.lrc with no matching audio file. Never enters a queue.
+export interface LyricsOnlyEntry {
+  id: string // Drive file ID of the .txt/.lrc itself
+  name: string
+  parentFolderId: string
+  folderPath: string[]
+  modifiedTime: string
+  availability: 'available' | 'unavailable'
+  lyricsFileExtension: LyricsExtension
 }
 
 export interface QueueEntry {
@@ -54,12 +70,22 @@ export interface PlaybackSession {
   volume: number // 0.0–1.0
   shuffle: boolean
   repeatMode: RepeatMode
+  lyricsPanelVisible: boolean // v1.1 — PRD.md §9.6: sticky across track changes within a session
   updatedAtEpochMs: number
 }
 
 export interface IndexedDBTrackRecord extends Track {
   rootFolderId: string
 }
+
+export interface IndexedDBLyricsOnlyRecord extends LyricsOnlyEntry {
+  rootFolderId: string
+}
+
+// v1.1 — PRD.md §9.5: what library views (LibraryBrowser, FoldersBrowser) actually render.
+export type LibraryEntry =
+  | { kind: 'track'; track: IndexedDBTrackRecord }
+  | { kind: 'lyrics-only'; entry: IndexedDBLyricsOnlyRecord }
 
 export interface ScanState {
   rootFolderId: string

@@ -9,15 +9,37 @@ import { LibraryBrowser } from './LibraryBrowser'
 import { FoldersBrowser } from './FoldersBrowser'
 import { QueuePanel } from './QueuePanel'
 import { PlayerBar } from './PlayerBar'
+import { LyricsPanel } from './LyricsPanel'
+import { SearchPanel } from './SearchPanel'
+import type { IndexedDBLyricsOnlyRecord } from '../types'
+
+interface ViewingLyrics {
+  fileId: string
+  title: string
+  subtitle?: string
+}
 
 export default function App() {
   const auth = useAuth()
   const library = useLibrary()
   const tracksById = useMemo(() => new Map(library.tracks.map((t) => [t.id, t])), [library.tracks])
-  const folderTree = useMemo(() => buildFolderTree(library.tracks), [library.tracks])
+  const lyricsOnlyById = useMemo(
+    () => new Map(library.lyricsOnly.map((l) => [l.id, l])),
+    [library.lyricsOnly],
+  )
+  const folderTree = useMemo(
+    () => buildFolderTree(library.tracks, library.lyricsOnly),
+    [library.tracks, library.lyricsOnly],
+  )
   const player = usePlayer(tracksById)
   const [showSettings, setShowSettings] = useState(false)
-  const [tab, setTab] = useState<'library' | 'folders' | 'queue'>('library')
+  const [tab, setTab] = useState<'library' | 'folders' | 'search' | 'queue'>('library')
+  // Viewing lyrics directly (from a lyrics-only entry, or from Search) never touches
+  // playback (PRD.md §9.5/§9.6) — it's independent state from the now-playing drawer below.
+  const [viewingLyrics, setViewingLyrics] = useState<ViewingLyrics | null>(null)
+
+  const openLyricsOnlyEntry = (entry: IndexedDBLyricsOnlyRecord) =>
+    setViewingLyrics({ fileId: entry.id, title: entry.name, subtitle: entry.folderPath.join(' / ') })
 
   // No token request is ever auto-triggered on mount: confirmed empirically that GIS's
   // requestAccessToken() always opens a popup internally — even with prompt:'' (silent) —
@@ -70,6 +92,12 @@ export default function App() {
               Folders
             </button>
             <button
+              onClick={() => setTab('search')}
+              className={`rounded-md px-3 py-1 ${tab === 'search' ? 'bg-slate-700' : ''}`}
+            >
+              Search
+            </button>
+            <button
               onClick={() => setTab('queue')}
               className={`rounded-md px-3 py-1 ${tab === 'queue' ? 'bg-slate-700' : ''}`}
             >
@@ -86,18 +114,31 @@ export default function App() {
         {tab === 'library' && (
           <LibraryBrowser
             tracks={library.tracks}
+            lyricsOnly={library.lyricsOnly}
             currentTrackId={player.session.currentTrackId}
             onPlay={player.playFromLibrary}
             onShuffleAll={player.playShuffled}
+            onOpenLyricsOnly={openLyricsOnlyEntry}
           />
         )}
         {tab === 'folders' && (
           <FoldersBrowser
             tree={folderTree}
             tracksById={tracksById}
+            lyricsOnlyById={lyricsOnlyById}
             currentTrackId={player.session.currentTrackId}
             onPlay={player.playFromLibrary}
             onShuffleFolder={player.playShuffled}
+            onOpenLyricsOnly={openLyricsOnlyEntry}
+          />
+        )}
+        {tab === 'search' && (
+          <SearchPanel
+            tracks={library.tracks}
+            lyricsOnly={library.lyricsOnly}
+            currentTrackId={player.session.currentTrackId}
+            onPlay={player.playFromLibrary}
+            onViewLyrics={(fileId, title, subtitle) => setViewingLyrics({ fileId, title, subtitle })}
           />
         )}
         {tab === 'queue' && (
@@ -110,6 +151,17 @@ export default function App() {
           />
         )}
       </main>
+
+      {player.currentTrack?.lyricsFileId && player.session.lyricsPanelVisible && (
+        <LyricsPanel
+          key={player.currentTrack.lyricsFileId}
+          variant="drawer"
+          fileId={player.currentTrack.lyricsFileId}
+          title={player.currentTrack.tags.title ?? player.currentTrack.name}
+          subtitle={player.currentTrack.tags.artist ?? undefined}
+          onClose={player.toggleLyricsPanel}
+        />
+      )}
 
       <PlayerBar
         session={player.session}
@@ -124,7 +176,21 @@ export default function App() {
         onVolume={player.setVolume}
         onToggleShuffle={player.toggleShuffle}
         onSetRepeat={player.setRepeatMode}
+        lyricsAvailable={player.currentTrack?.lyricsFileId != null}
+        lyricsPanelVisible={player.session.lyricsPanelVisible}
+        onToggleLyrics={player.toggleLyricsPanel}
       />
+
+      {viewingLyrics && (
+        <LyricsPanel
+          key={viewingLyrics.fileId}
+          variant="modal"
+          fileId={viewingLyrics.fileId}
+          title={viewingLyrics.title}
+          subtitle={viewingLyrics.subtitle}
+          onClose={() => setViewingLyrics(null)}
+        />
+      )}
 
       {showSettings && (
         <SettingsPanel

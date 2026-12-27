@@ -8,7 +8,8 @@ export function loadPlaybackSession(): PlaybackSession | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as PlaybackSession
     if (parsed.version !== 1) return null
-    return parsed
+    // v1.1 added `lyricsPanelVisible` — default it for sessions persisted before that field existed.
+    return { ...parsed, lyricsPanelVisible: parsed.lyricsPanelVisible ?? false }
   } catch {
     return null
   }
@@ -28,6 +29,7 @@ export function emptyPlaybackSession(): PlaybackSession {
     volume: 1,
     shuffle: false,
     repeatMode: 'off',
+    lyricsPanelVisible: false,
     updatedAtEpochMs: Date.now(),
   }
 }

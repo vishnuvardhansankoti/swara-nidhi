@@ -1,8 +1,8 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { DriveFolderNode, IndexedDBTrackRecord, ScanState } from '../types'
+import type { DriveFolderNode, IndexedDBLyricsOnlyRecord, IndexedDBTrackRecord, ScanState } from '../types'
 
 const DB_NAME = 'swaranidhi'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 interface SwaranidhiDB extends DBSchema {
   tracks: {
@@ -19,24 +19,41 @@ interface SwaranidhiDB extends DBSchema {
     key: string // rootFolderId
     value: ScanState
   }
+  // v1.1 — PRD.md §9.4: .txt/.lrc files with no matching audio file.
+  lyricsOnly: {
+    key: string
+    value: IndexedDBLyricsOnlyRecord
+    indexes: { 'by-root': string }
+  }
 }
 
 let dbPromise: Promise<IDBPDatabase<SwaranidhiDB>> | null = null
 
 function getDb() {
-  // Schema is intentionally versioned from day one — the deferred (v2) offline
-  // blob cache adds a `blobCache` store in a later DB_VERSION without touching
-  // this migration path. See PRD.md section 4.4 / 5.6.
+  // Schema is intentionally versioned from day one — each bump only adds stores it
+  // needs (guarded by objectStoreNames.contains), never recreates existing ones, so
+  // upgrading never touches previously-indexed data. See PRD.md section 4.4 / 5.6 / 9.4.
   if (!dbPromise) {
     dbPromise = openDB<SwaranidhiDB>(DB_NAME, DB_VERSION, {
       upgrade(db) {
-        const tracks = db.createObjectStore('tracks', { keyPath: 'id' })
-        tracks.createIndex('by-root', 'rootFolderId')
+        if (!db.objectStoreNames.contains('tracks')) {
+          const tracks = db.createObjectStore('tracks', { keyPath: 'id' })
+          tracks.createIndex('by-root', 'rootFolderId')
+        }
 
-        const folders = db.createObjectStore('folders', { keyPath: 'id' })
-        folders.createIndex('by-root', 'rootFolderId')
+        if (!db.objectStoreNames.contains('folders')) {
+          const folders = db.createObjectStore('folders', { keyPath: 'id' })
+          folders.createIndex('by-root', 'rootFolderId')
+        }
 
-        db.createObjectStore('scanState', { keyPath: 'rootFolderId' })
+        if (!db.objectStoreNames.contains('scanState')) {
+          db.createObjectStore('scanState', { keyPath: 'rootFolderId' })
+        }
+
+        if (!db.objectStoreNames.contains('lyricsOnly')) {
+          const lyricsOnly = db.createObjectStore('lyricsOnly', { keyPath: 'id' })
+          lyricsOnly.createIndex('by-root', 'rootFolderId')
+        }
       },
     })
   }
@@ -90,11 +107,35 @@ export async function deleteRoot(rootFolderId: string): Promise<void> {
   const db = await getDb()
   const trackIds = (await getTracksForRoot(rootFolderId)).map((t) => t.id)
   const folderIds = (await db.getAllFromIndex('folders', 'by-root', rootFolderId)).map((f) => f.id)
-  const tx = db.transaction(['tracks', 'folders', 'scanState'], 'readwrite')
+  const lyricsOnlyIds = (await getLyricsOnlyForRoot(rootFolderId)).map((l) => l.id)
+  const tx = db.transaction(['tracks', 'folders', 'scanState', 'lyricsOnly'], 'readwrite')
   await Promise.all([
     ...trackIds.map((id) => tx.objectStore('tracks').delete(id)),
     ...folderIds.map((id) => tx.objectStore('folders').delete(id)),
+    ...lyricsOnlyIds.map((id) => tx.objectStore('lyricsOnly').delete(id)),
     tx.objectStore('scanState').delete(rootFolderId),
     tx.done,
   ])
+}
+
+export async function putLyricsOnly(entries: IndexedDBLyricsOnlyRecord[]): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction('lyricsOnly', 'readwrite')
+  await Promise.all([...entries.map((e) => tx.store.put(e)), tx.done])
+}
+
+export async function getAllLyricsOnly(): Promise<IndexedDBLyricsOnlyRecord[]> {
+  const db = await getDb()
+  return db.getAll('lyricsOnly')
+}
+
+export async function getLyricsOnlyForRoot(rootFolderId: string): Promise<IndexedDBLyricsOnlyRecord[]> {
+  const db = await getDb()
+  return db.getAllFromIndex('lyricsOnly', 'by-root', rootFolderId)
+}
+
+export async function deleteLyricsOnlyByIds(ids: string[]): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction('lyricsOnly', 'readwrite')
+  await Promise.all([...ids.map((id) => tx.store.delete(id)), tx.done])
 }

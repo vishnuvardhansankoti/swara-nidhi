@@ -33,6 +33,7 @@ export interface PlayerState {
   setRepeatMode: (mode: RepeatMode) => void
   reorderQueue: (fromIndex: number, toIndex: number) => void
   removeFromQueue: (trackId: string) => void
+  toggleLyricsPanel: () => void
 }
 
 export function usePlayer(tracksById: Map<string, IndexedDBTrackRecord>): PlayerState {
@@ -236,6 +237,11 @@ export function usePlayer(tracksById: Map<string, IndexedDBTrackRecord>): Player
     [],
   )
 
+  // Sticky across track changes within a session — not reset per-track (PRD.md §9.6).
+  const toggleLyricsPanel = useCallback(() => {
+    updateSession({ lyricsPanelVisible: !sessionRef.current.lyricsPanelVisible }, true)
+  }, [updateSession])
+
   const removeFromQueue = useCallback((trackId: string) => {
     setSession((prev) => {
       const queue = prev.queue.filter((e) => e.trackId !== trackId)
@@ -313,5 +319,6 @@ export function usePlayer(tracksById: Map<string, IndexedDBTrackRecord>): Player
     setRepeatMode,
     reorderQueue,
     removeFromQueue,
+    toggleLyricsPanel,
   }
 }

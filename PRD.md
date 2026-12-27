@@ -3,6 +3,7 @@
 **Status:** v1 — implementation-ready
 **Owner:** shankotai@gmail.com
 **Date:** 2026-10-04
+**Addenda:** v1.1 — Lyrics companion files (see §9), added 2026-12-27. Video playback (new-reqts.md #3) remains explicitly deferred.
 
 ---
 
@@ -24,6 +25,12 @@
 | Playback session | Persisted across reloads (queue, position, volume, shuffle, repeat) | Mobile tabs get reclaimed; instant resume from `localStorage` matters |
 | Token storage | In-memory only, never persisted | Matches "zero-leakage" security posture; silent renewal cost is sub-second |
 | Stack | React + Vite | Mature PWA tooling (`vite-plugin-pwa`), component model fits queue/player UI complexity |
+| Lyrics companion files (v1.1) | Paired to an audio file by same-folder, same-base-filename convention (`.txt`/`.lrc`); no in-app upload, no new Drive scope | Keeps the "Drive is the backend" model intact; avoids broadening OAuth scope for what is fundamentally a text-display feature |
+| Lyrics-only entries (v1.1) | A `.txt`/`.lrc` with no matching audio becomes its own standalone row in the library (tap → lyrics reader, no transport controls) | Explicit requirement: lyrics must be viewable even without a paired audio file |
+| Lyrics file format precedence (v1.1) | Both `.txt` and `.lrc` supported; if both exist for the same base name, `.txt` wins | `.lrc` kept for future-proofing (timestamp sync), but v1.1 doesn't parse timestamps, so `.txt` is the more predictable default |
+| Lyrics rendering (v1.1) | Plain static text for both `.txt` and `.lrc`; `.lrc` timestamps stripped/ignored, no sync-scroll/highlight | Sync-highlighting is a materially bigger feature than "display lyrics with a hide option"; deferred, not implied by the requirement |
+| Lyrics panel visibility (v1.1) | Sticky per session — persists across track changes, toggled from `PlayerBar`, not reset per-track | Matches reading lyrics across a whole album/session rather than re-opening the panel on every track |
+| Video playback (v1.1 / deferred) | Scanner stays completely blind to `video/*`; no placeholder rows | Explicit future-phase item (new-reqts.md #3); avoids placeholder UI states that would be redone once real playback lands |
 
 ---
 
@@ -479,6 +486,66 @@ Every `URL.createObjectURL(blob)` has an explicit paired `URL.revokeObjectURL(ur
 
 ---
 
+## 9. Lyrics Companion Files (v1.1)
+
+### 9.1 Scope
+
+Addresses new-reqts.md items 1–2 (optional lyrics text linked to an audio file, with a hide/show option during playback). Item 3 (video storage/playback) is explicitly out of scope for this addendum — see §9.7.
+
+No new feature surface is added for *adding* content: this app has no upload path (`drive.readonly`, no server, no write scope — §0, §7.2). A lyrics file is added the same way an audio file is added today: the user places it directly in the Drive folder being scanned.
+
+### 9.2 Filename pairing rule
+
+A lyrics companion is matched to an audio file by **same folder + same base filename, extension-agnostic**:
+
+```
+01 Track.mp3   +   01 Track.txt    → paired
+01 Track.mp3   +   01 Track.lrc    → paired
+01 Track.mp3   +   01 Track.txt + 01 Track.lrc  → paired; .txt wins (its content is used, .lrc ignored)
+01 Track.txt   (no audio with that base name anywhere in the folder)  → standalone lyrics-only entry
+```
+
+If a base name resolves to **multiple audio files** (e.g. an existing `sarali-5.mp3` + `sarali-5.mp4` pair in this library), they are **not** paired with each other — each is an independent library entry, and each independently looks for its own `.txt`/`.lrc` companion by its own base name. (`sarali-5.mp4` itself is invisible to the scan per §9.7/video-deferred.)
+
+### 9.3 Discovery / scan changes
+
+`scanRootFolder`'s `listChildren` query (`src/drive/scan.ts`) currently filters to `mimeType = folder OR mimeType contains 'audio/'` — `.txt`/`.lrc` files are invisible to it today. The query's mimeType clause must widen to also include plain-text files.
+
+Caveat: Drive's mimeType sniffing for `.lrc` is unreliable — it has no registered type and commonly comes back as `text/plain` or `application/octet-stream` depending on the uploading client, not a dedicated `.lrc` type. Matching must therefore be done **by filename extension** (case-insensitive `.txt`/`.lrc` suffix), not by trusting `mimeType` alone; the Drive query's mimeType clause is only a coarse pre-filter to avoid pulling back unrelated binary files.
+
+Native Google Docs (`mimeType: application/vnd.google-apps.document`) are explicitly **not** treated as lyrics sources — see §9.7.
+
+### 9.4 Data model changes
+
+`Track` gains an optional lyrics reference (`lyricsFileId`, `lyricsFileExtension`), resolved during scan reconciliation (§4.5) same as tag extraction. A lyrics-only entry (no paired audio) is **not** a `Track` — it has no `sizeBytes`-for-playback, no `isLargeFile`, no playable duration, and must never enter a queue, so it gets its own `LyricsOnlyEntry` type; library views render a `LibraryEntry` union of the two. `PlaybackSession` gains the sticky panel-visibility flag (§9.6). Full interface definitions: Appendix A.
+
+IndexedDB schema bump follows the existing versioned-upgrade path (§4.4) — additive only, no destructive migration (a new `lyricsOnly` object store, or the `lyricsFileId`/`lyricsFileExtension` fields added to existing `tracks` records).
+
+### 9.5 Library browsing behavior
+
+`LibraryBrowser` and `FoldersBrowser` render `LibraryEntry[]` instead of `Track[]`:
+
+- `kind: 'lyrics-only'` rows render with a distinct icon (e.g. 📄 instead of ♪) and **no** duration/artist line.
+- Tapping a `lyrics-only` row opens the lyrics reader directly (no transport controls) and does **not** affect whatever audio is currently playing (§9.6).
+- `lyrics-only` entries are excluded from any `trackIds` list used for "Shuffle All" / "Play folder" / folder's `allTrackIds` — those operations only ever see playable `Track`s.
+- Folder item counts (`"{n} tracks"` in `FoldersBrowser`) continue to count only playable tracks, not lyrics-only entries.
+
+### 9.6 Playback UI — lyrics panel
+
+- `PlayerBar` gains a 📄 toggle button, rendered **only when `currentTrack.lyricsFileId` is non-null** (absent entirely otherwise, not shown-disabled).
+- Toggling opens/closes a lyrics panel rendered as a drawer above `PlayerBar`, showing the paired file's text content as plain scrolling text (§9.7 — no sync-highlighting).
+- Visibility is **sticky**: stored in `PlaybackSession.lyricsPanelVisible`, persisted the same way as `volume`/`shuffle`/`repeatMode` (§6.3). It does not reset when the track changes — if open, it stays open (showing the new track's lyrics, or nothing if the new track has none) as the user skips through a queue.
+- Opening a `lyrics-only` entry from the library (§9.5) is independent of this panel and does not start, stop, or otherwise touch playback.
+
+### 9.7 Explicitly out of scope for v1.1
+
+- **In-app upload** of any kind. Adding/replacing a lyrics file is done by editing the Drive folder directly, same as audio.
+- **Native Google Docs** as a lyrics source (`application/vnd.google-apps.document`). Only real `text/plain`/`.lrc` files are read. (A Doc would require an `files.export` fetch path, not the `alt=media` range-fetch used everywhere else — out of proportion to this feature.)
+- **`.lrc` timestamp parsing / sync-scroll / karaoke-style highlighting.** Both `.txt` and `.lrc` render as plain static text in v1.1.
+- **Video storage/playback** (new-reqts.md #3). The scan filter is not widened to `video/*`; no placeholder rows are added for existing video files (e.g. `sarali-5.mp4`). Fully deferred to a future phase.
+
+---
+
 ## Appendix A — TypeScript Interfaces
 
 ```ts
@@ -518,7 +585,26 @@ interface Track {
   isLargeFile: boolean; // sizeBytes > LARGE_FILE_THRESHOLD_BYTES
   availability: 'available' | 'unavailable'; // set 'unavailable' on 403/404 at scan or playback time
   tags: TrackTags;
+  // v1.1 — §9.4
+  lyricsFileId: string | null; // Drive file ID of the paired .txt/.lrc, matched by same-folder + same-base-filename
+  lyricsFileExtension: 'txt' | 'lrc' | null; // 'txt' wins if both exist for the same base name
 }
+
+// v1.1 — §9.4: a .txt/.lrc with no matching audio file. Never enters a queue.
+interface LyricsOnlyEntry {
+  id: string; // Drive file ID of the .txt/.lrc itself
+  name: string;
+  parentFolderId: string;
+  folderPath: string[];
+  modifiedTime: string;
+  availability: 'available' | 'unavailable';
+  lyricsFileExtension: 'txt' | 'lrc';
+}
+
+// v1.1 — §9.5: what library views (LibraryBrowser, FoldersBrowser) actually render.
+type LibraryEntry =
+  | { kind: 'track'; track: IndexedDBTrackRecord }
+  | { kind: 'lyrics-only'; entry: LyricsOnlyEntry };
 
 interface QueueEntry {
   trackId: string;
@@ -536,6 +622,7 @@ interface PlaybackSession {
   volume: number; // 0.0–1.0
   shuffle: boolean;
   repeatMode: RepeatMode;
+  lyricsPanelVisible: boolean; // v1.1 — §9.6: sticky across track changes within a session
   updatedAtEpochMs: number;
 }
 
@@ -621,12 +708,15 @@ interface CacheProvider {
 ```
 GET https://www.googleapis.com/drive/v3/files
     ?q='{folderId}' in parents and trashed = false and
-       (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/')
+       (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or
+        mimeType = 'text/plain' or mimeType = 'application/octet-stream')
     &fields=nextPageToken,files(id,name,mimeType,size,parents,modifiedTime)
     &pageSize=1000
     &pageToken={token}        // omitted on first page
 Authorization: Bearer {accessToken}
 ```
+
+**v1.1 note (§9.3):** the `text/plain or application/octet-stream` clause is only a coarse pre-filter — Drive has no registered mimeType for `.lrc`, so it can come back as either depending on the uploading client. The client must still check the filename's `.txt`/`.lrc` suffix itself before treating a result as a lyrics file; non-`.txt`/`.lrc` files with those generic mimeTypes are discarded client-side, not indexed.
 
 200 response:
 ```json
@@ -636,7 +726,9 @@ Authorization: Bearer {accessToken}
     { "id": "1AbC...", "name": "01 Track.mp3", "mimeType": "audio/mpeg", "size": "6291456",
       "parents": ["folderId"], "modifiedTime": "2025-11-02T10:15:00.000Z" },
     { "id": "2DeF...", "name": "Disc 2", "mimeType": "application/vnd.google-apps.folder",
-      "parents": ["folderId"], "modifiedTime": "2025-10-01T08:00:00.000Z" }
+      "parents": ["folderId"], "modifiedTime": "2025-10-01T08:00:00.000Z" },
+    { "id": "3GhI...", "name": "01 Track.txt", "mimeType": "text/plain", "size": "812",
+      "parents": ["folderId"], "modifiedTime": "2025-11-02T10:16:00.000Z" }
   ]
 }
 ```
@@ -659,7 +751,15 @@ Authorization: Bearer {accessToken}
 ```
 200 response: full byte stream → `Response.blob()`. Request is issued with an `AbortController` signal so an in-flight fetch can be cancelled on track-skip.
 
-### C.4 Error response shape (all endpoints)
+### C.4 Lyrics content fetch (v1.1 — §9.6)
+
+```
+GET https://www.googleapis.com/drive/v3/files/{lyricsFileId}?alt=media
+Authorization: Bearer {accessToken}
+```
+200 response: full byte stream → `Response.text()`. No `Range` header needed — lyrics files are small (typically <10KB), unlike the audio-fetch path in C.3. Fetched on-demand when the lyrics panel is opened, not prefetched alongside the audio blob.
+
+### C.5 Error response shape (all endpoints)
 
 ```json
 {

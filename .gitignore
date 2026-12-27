@@ -25,3 +25,6 @@ firebase-debug.log
 *.njsproj
 *.sln
 *.sw?
+*.mp3
+*.mp4
+prompts/*

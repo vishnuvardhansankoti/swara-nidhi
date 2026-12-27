@@ -28,3 +28,4 @@ firebase-debug.log
 *.mp3
 *.mp4
 prompts/*
+lyrics/*

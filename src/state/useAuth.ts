@@ -4,6 +4,7 @@ import type { AuthState } from '../types'
 
 export function useAuth(): AuthState & {
   signIn: () => Promise<void>
+  selectAccount: () => Promise<void>
   renewSilently: () => Promise<void>
   reconnect: () => Promise<void>
   signOut: () => void
@@ -15,6 +16,7 @@ export function useAuth(): AuthState & {
   return {
     ...state,
     signIn: () => authClient.signIn(),
+    selectAccount: () => authClient.selectAccount(),
     renewSilently: () => authClient.renewSilently(),
     reconnect: () => authClient.reconnect(),
     signOut: () => authClient.signOut(),

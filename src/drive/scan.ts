@@ -186,24 +186,3 @@ export async function scanRootFolder(
 
   return { folders, tracks, lyricsOnly }
 }
-
-/** Validates a pasted folder ID resolves to an accessible Drive folder before adding it as a root. */
-export async function validateFolderId(folderId: string): Promise<{ id: string; name: string }> {
-  const url = new URL(`${FILES_ENDPOINT}/${folderId}`)
-  url.searchParams.set('fields', 'id,name,mimeType')
-  const res = await driveFetch(url.toString())
-  if (!res.ok) throw await DriveApiError.fromResponse(res)
-  const body = (await res.json()) as { id: string; name: string; mimeType: string }
-  if (body.mimeType !== FOLDER_MIME) {
-    throw new Error('The pasted link does not point to a Drive folder.')
-  }
-  return { id: body.id, name: body.name }
-}
-
-const FOLDER_ID_PATTERN = /\/folders\/([a-zA-Z0-9_-]{10,})/
-
-export function extractFolderId(input: string): string | null {
-  const trimmed = input.trim()
-  if (/^[a-zA-Z0-9_-]{10,}$/.test(trimmed)) return trimmed
-  return trimmed.match(FOLDER_ID_PATTERN)?.[1] ?? null
-}

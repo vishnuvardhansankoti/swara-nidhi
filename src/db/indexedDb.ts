@@ -139,3 +139,31 @@ export async function deleteLyricsOnlyByIds(ids: string[]): Promise<void> {
   const tx = db.transaction('lyricsOnly', 'readwrite')
   await Promise.all([...ids.map((id) => tx.store.delete(id)), tx.done])
 }
+
+/** Empties every store — used by sign-out and access-revocation wipes (PRD.md §10.4). */
+export async function clearAllData(): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(['tracks', 'folders', 'scanState', 'lyricsOnly'], 'readwrite')
+  await Promise.all([
+    tx.objectStore('tracks').clear(),
+    tx.objectStore('folders').clear(),
+    tx.objectStore('scanState').clear(),
+    tx.objectStore('lyricsOnly').clear(),
+    tx.done,
+  ])
+}
+
+/** v1.2 migration: drop data for any root other than the configured one (PRD.md §10.2). */
+export async function purgeRootsOtherThan(keepRootFolderId: string): Promise<void> {
+  const states = await getAllScanStates()
+  const tracks = await getAllTracks()
+  const lyrics = await getAllLyricsOnly()
+  const roots = new Set([
+    ...states.map((s) => s.rootFolderId),
+    ...tracks.map((t) => t.rootFolderId),
+    ...lyrics.map((l) => l.rootFolderId),
+  ])
+  for (const root of roots) {
+    if (root !== keepRootFolderId) await deleteRoot(root)
+  }
+}

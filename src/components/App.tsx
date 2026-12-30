@@ -1,9 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../state/useAuth'
 import { useLibrary } from '../state/useLibrary'
 import { usePlayer } from '../state/usePlayer'
 import { buildFolderTree } from '../state/folderTree'
 import { SignInScreen } from './SignInScreen'
+import { NoAccessScreen } from './NoAccessScreen'
+import { checkLibraryAccess, type AccessResult } from '../drive/access'
+import { getNoAccessEmail, hasSignedInBefore, markSignedIn, wipeDevice } from '../db/localState'
+import { authClient } from '../auth/authClient'
 import { SettingsPanel } from './SettingsPanel'
 import { LibraryBrowser } from './LibraryBrowser'
 import { FoldersBrowser } from './FoldersBrowser'
@@ -37,6 +41,59 @@ export default function App() {
   // Viewing lyrics directly (from a lyrics-only entry, or from Search) never touches
   // playback (PRD.md §9.5/§9.6) — it's independent state from the now-playing drawer below.
   const [viewingLyrics, setViewingLyrics] = useState<ViewingLyrics | null>(null)
+  // Read once per page load; both are cleared/rewritten by wipeDevice()/markSignedIn() + reload.
+  const [signedInBefore] = useState(hasSignedInBefore)
+  const [noAccessEmail] = useState(getNoAccessEmail)
+  const [email, setEmail] = useState<string | null>(null)
+  const [accessOk, setAccessOk] = useState(false)
+  const sessionCheckStarted = useRef(false)
+
+  // PRD.md §10.4: 404 / 403 on the root folder → wipe this device and show the no-access
+  // screen (which survives the reload via its marker). Reloading also stops playback and
+  // resets every in-memory view of the old library.
+  const handleAccess = async (access: AccessResult | null) => {
+    if (!access) {
+      // Inconclusive (network etc.) — never wipe; re-check on the next token.
+      sessionCheckStarted.current = false
+      return
+    }
+    if (access.status === 'denied') {
+      authClient.signOut()
+      await wipeDevice({ noAccessEmail: access.email })
+      window.location.reload()
+      return
+    }
+    setEmail(access.email)
+    setAccessOk(true)
+    markSignedIn()
+  }
+
+  // Once per session, as soon as a token exists (GIS needs a user gesture, so this follows
+  // the first Sign in / Reconnect / Play tap): access check, plus auto-rescan if the last
+  // scan is older than 12h (PRD.md §10.3). rescan() runs the access check itself.
+  useEffect(() => {
+    if (auth.status !== 'signed-in' || sessionCheckStarted.current) return
+    sessionCheckStarted.current = true
+    void (async () => {
+      if (!signedInBefore || noAccessEmail !== null || library.isStale()) {
+        await handleAccess(await library.rescan())
+      } else {
+        await handleAccess(await checkLibraryAccess().catch(() => null))
+      }
+    })()
+    // Intentionally keyed on auth.status only: runs once per session when a token first exists.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.status])
+
+  const signOut = async () => {
+    authClient.signOut()
+    await wipeDevice()
+    window.location.reload()
+  }
+
+  const manualRescan = async () => {
+    await handleAccess(await library.rescan())
+  }
 
   const openLyricsOnlyEntry = (entry: IndexedDBLyricsOnlyRecord) =>
     setViewingLyrics({ fileId: entry.id, title: entry.name, subtitle: entry.folderPath.join(' / ') })
@@ -50,16 +107,26 @@ export default function App() {
   // returning user with a still-valid Google session skips the account-chooser/consent UI
   // entirely — that forced full consent on every click was the actual "asking too often" bug.
 
-  // True first-run (no root folders ever configured) is the only case that blocks the
-  // whole UI — a returning user sees their cached library/queue instantly (PRD.md 2.3/6.3)
-  // even before reconnecting, and only needs to reconnect to actually stream audio.
-  const isFirstRun = library.roots.length === 0
-  if (isFirstRun && auth.status !== 'signed-in') {
+  // PRD.md §10.5: sign-in page on first visit / after sign-out only; returning users see
+  // their cached library immediately. The no-access screen persists until a different
+  // account passes the access check. Neither gate lifts until that check has succeeded.
+  const signInError = auth.lastError?.message ?? library.error
+  if (noAccessEmail !== null && !accessOk) {
+    return (
+      <NoAccessScreen
+        email={noAccessEmail || null}
+        onSwitchAccount={() => void auth.selectAccount().catch(() => {})}
+        isAuthenticating={auth.status === 'authenticating' || (auth.status === 'signed-in' && !library.error)}
+        errorMessage={signInError}
+      />
+    )
+  }
+  if (!signedInBefore && !accessOk) {
     return (
       <SignInScreen
-        onSignIn={() => void auth.reconnect()}
-        isAuthenticating={auth.status === 'authenticating'}
-        errorMessage={auth.lastError?.message ?? null}
+        onSignIn={() => void auth.selectAccount().catch(() => {})}
+        isAuthenticating={auth.status === 'authenticating' || (auth.status === 'signed-in' && !library.error)}
+        errorMessage={signInError}
       />
     )
   }
@@ -194,12 +261,11 @@ export default function App() {
 
       {showSettings && (
         <SettingsPanel
-          roots={library.roots}
-          scanStates={library.scanStates}
-          onAddRoot={library.addRoot}
-          onRescanRoot={library.rescanRoot}
-          onRemoveRoot={library.removeRoot}
+          scanState={library.scanState}
+          email={email}
           error={library.error}
+          onRescan={() => void manualRescan()}
+          onSignOut={() => void signOut()}
           onClose={() => setShowSettings(false)}
         />
       )}

@@ -3,7 +3,9 @@
 **Status:** v1 — implementation-ready
 **Owner:** shankotai@gmail.com
 **Date:** 2026-10-04
-**Addenda:** v1.1 — Lyrics companion files (see §9), added 2026-12-27. Video playback (new-reqts.md #3) remains explicitly deferred.
+**Addenda:** v1.1 — Lyrics companion files (see §9), added 2026-12-27. v1.2 — Family sharing: single configured library, sign-in gate, access check (see §10), added 2026-12-29. Video playback (new-reqts.md #3) remains explicitly deferred.
+
+> **v1.2 supersedes** the per-device, paste-a-folder library model described in §0, §1, §2.3, §4.1, §4.5 and §7.1. Where those sections conflict with §10, §10 wins; superseded rows are marked inline.
 
 ---
 
@@ -11,17 +13,17 @@
 
 | Axis | Decision | Rationale (short) |
 |---|---|---|
-| Audience | Personal / trusted-few, manually added as OAuth test users | Avoids Google app-verification entirely |
+| Audience | Owner + a few family members, each manually added as an OAuth test user **and** given Viewer access to the library folder (v1.2) | Avoids Google app-verification entirely |
 | Drive scope | `https://www.googleapis.com/auth/drive.readonly` | Enables automatic recursive discovery; risk acceptable for trusted-few, single-token-per-browser model |
-| Discovery | User-designated root folder(s), recursive BFS scan | Folder hierarchy becomes free album/artist structure; avoids indexing unrelated audio (voice memos, etc.) |
-| Root folder selection | Manual paste of Drive folder URL/ID | One-time action per folder; avoids a second API key + Picker JS integration for a rare action |
+| Discovery | One owner-configured root folder (v1.2: `VITE_ROOT_FOLDER_ID`), recursive BFS scan | Folder hierarchy becomes free album/artist structure; avoids indexing unrelated audio (voice memos, etc.) |
+| Root folder selection | ~~Manual paste of Drive folder URL/ID~~ **v1.2: fixed in build config** (`VITE_ROOT_FOLDER_ID`); no in-app folder management | One library for every user; guests need zero setup (§10.2) |
 | Metadata | Range-fetch + client-side ID3v2 parse (title/artist/album/embedded art) | Needed for a real library browser and for MediaSession lock-screen artwork on mobile |
 | Streaming (v1) | Whole-file `fetch` → `Blob` → `URL.createObjectURL`; no MSE | Actual library tops out at ~50–100MB (MP3/AAC); MSE complexity not justified |
 | Large-file threshold | 30MB (`LARGE_FILE_THRESHOLD_BYTES`) | Matches point at which prefetch-induced double-blob memory becomes a concern |
 | Prefetch | Gapless prefetch of next track, skipped when current or next exceeds threshold | Gapless UX for common case; bounds worst-case peak memory |
 | Offline audio caching | Deferred (v2); metadata-only caching in v1 | Core use case is online streaming; full LRU blob cache deferred behind a stable interface (`CacheProvider`) |
 | Platforms | Desktop + mobile (iOS/Android), MediaSession required | Stated use case: desk + commute listening |
-| Settings sync | Per-device (`localStorage`), no `drive.appdata` | Re-pasting a folder URL on a new device is trivial; avoids a second OAuth scope |
+| Settings sync | Per-device (`localStorage`), no `drive.appdata` | v1.2: nothing left to sync — the library folder comes from build config |
 | Playback session | Persisted across reloads (queue, position, volume, shuffle, repeat) | Mobile tabs get reclaimed; instant resume from `localStorage` matters |
 | Token storage | In-memory only, never persisted | Matches "zero-leakage" security posture; silent renewal cost is sub-second |
 | Stack | React + Vite | Mature PWA tooling (`vite-plugin-pwa`), component model fits queue/player UI complexity |
@@ -30,6 +32,10 @@
 | Lyrics file format precedence (v1.1) | Both `.txt` and `.lrc` supported; if both exist for the same base name, `.txt` wins | `.lrc` kept for future-proofing (timestamp sync), but v1.1 doesn't parse timestamps, so `.txt` is the more predictable default |
 | Lyrics rendering (v1.1) | Plain static text for both `.txt` and `.lrc`; `.lrc` timestamps stripped/ignored, no sync-scroll/highlight | Sync-highlighting is a materially bigger feature than "display lyrics with a hide option"; deferred, not implied by the requirement |
 | Lyrics panel visibility (v1.1) | Sticky per session — persists across track changes, toggled from `PlayerBar`, not reset per-track | Matches reading lyrics across a whole album/session rather than re-opening the panel on every track |
+| Roles (v1.2) | None — every signed-in user is equal | The app is read-only for everyone (`drive.readonly`); Drive's own sharing is the only access control (§10.1) |
+| Access check (v1.2) | `files.get` on the root folder after each sign-in and before each rescan; 403/404 → wipe device cache + "no access" screen | A plain `files.list` on an unshared folder returns an empty list, not an error, so it can't be trusted to detect revocation (§10.4) |
+| Rescan (v1.2) | Automatic once per session after the first token, if last scan > 12h ago; plus a manual Rescan button for everyone | The index is per-device; each device must rescan to see new subfolders (§10.3) |
+| Sign-in gate (v1.2) | Sign-in page on first visit and after sign-out only; Sign out wipes the device's cached library | Fast reopen on phones; clean hand-off on shared devices (§10.5) |
 | Video playback (v1.1 / deferred) | Scanner stays completely blind to `video/*`; no placeholder rows | Explicit future-phase item (new-reqts.md #3); avoids placeholder UI states that would be redone once real playback lands |
 
 ---
@@ -41,7 +47,8 @@
 **Primary use cases:**
 1. **Desk listening** — desktop browser, stable network, long sessions (multi-hour), queue built from one or more full albums.
 2. **On-the-go listening** — mobile browser (iOS Safari / Android Chrome), intermittent network, lock-screen/notification playback controls, app backgrounded for most of the session.
-3. **Library curation** — user adds a new Drive folder (album, artist directory, compilation) as a root; swaranidhi recursively indexes it and the new tracks appear in the browsable library with correct metadata and artwork.
+3. **Library curation** — the owner adds subfolders/files inside the configured root folder directly in Drive; every user's device picks them up on its next (automatic or manual) rescan, with correct metadata and artwork. *(v1.2 — §10.3; previously: user pastes new root folders in-app.)*
+4. **Family listening (v1.2)** — a family member the owner has shared the folder with signs in with their own Google account and browses/plays the same library, read-only (§10).
 
 **Strict non-goals (v1):**
 - No server-side audio transcoding, proxying, or any compute in the request path — Firebase Hosting serves only static assets (HTML/JS/CSS/manifest/service worker); no Cloud Functions, no Cloud Run.
@@ -49,8 +56,9 @@
 - No public or anonymous access. The OAuth consent screen remains in **Testing** publishing status with a manually curated list of test users (≤100). This is a product decision, not just a configuration default — it is what allows `drive.readonly` (a restricted scope) to be used without triggering Google's verification/CASA process.
 - No MediaSource Extensions / chunked-Range streaming engine in v1. The library's largest files (~50–100MB MP3/AAC) are handled by the simple blob-fetch path; true lossless/FLAC support is explicitly deferred (see §5.5).
 - No offline audio caching in v1 — only library *metadata* (not audio bytes) is cached locally for fast reload.
-- No Google Picker integration — root folder selection is a manual paste-and-parse of a Drive folder URL.
-- No cross-device settings sync — root folder configuration lives in each browser's `localStorage` independently.
+- No Google Picker integration and (v1.2) no in-app root folder selection at all — the root folder ID is fixed in build config.
+- No cross-device settings sync — (v1.2) there is no per-user library configuration left to sync.
+- (v1.2) No roles, no allowlist beyond the OAuth test-user list, no first-party user records — access is exactly "is this Google account a test user **and** can it read the root folder".
 
 ---
 
@@ -136,12 +144,12 @@ It can never interrupt audio that is already playing. The 401 interceptor (§3.3
 
 ### 2.3 End-to-end data lifecycle
 
-1. **Boot** — Firebase Hosting serves the static SPA bundle (cached by the service worker after first load). App reads `localStorage` (`PlaybackSession`, root folder list) and `IndexedDB` (track/folder metadata index) synchronously-ish on startup — the UI renders the full library and the last queue/position **before** any network call completes.
+1. **Boot** — Firebase Hosting serves the static SPA bundle (cached by the service worker after first load). App reads `localStorage` (`PlaybackSession`, sign-in marker — v1.2) and `IndexedDB` (track/folder metadata index) synchronously-ish on startup — the UI renders the full library and the last queue/position **before** any network call completes.
 2. **Authentication** — GIS `initTokenClient` is initialized with the OAuth client ID and `drive.readonly` scope. First-ever use triggers `prompt: 'consent'` (one-time Google popup). Subsequent app loads attempt `prompt: ''` (silent) the first time a Drive API call is actually needed (not eagerly on boot, since the user may just be browsing a cached library view).
-3. **Discovery** — For each configured root folder, a BFS walk of the folder tree runs via paginated `files.list` calls, collecting both subfolders (to continue the walk) and audio files (to index). Results merge into the IndexedDB track/folder store, diffed against the previous scan by `modifiedTime` and file ID presence.
+3. **Discovery** — (v1.2: preceded by the root-folder access check, §10.4.) For the configured root folder, a BFS walk of the folder tree runs via paginated `files.list` calls, collecting both subfolders (to continue the walk) and audio files (to index). Results merge into the IndexedDB track/folder store, diffed against the previous scan by `modifiedTime` and file ID presence.
 4. **Metadata extraction** — For every newly discovered (or changed) audio file, a single `Range: bytes=0-1048575` request pulls the leading 1MB, which is parsed client-side for ID3v2 tags and embedded album art. Extraction never blocks discovery of subsequent files — it runs as a background queue.
 5. **Playback** — On Play, the engine resolves the current track to a full `files.get?alt=media` fetch (or reuses a prefetched `Blob` if one exists), creates an object URL, assigns it to the `<audio>` element, and starts playback. The previous track's object URL is revoked on transition (never before the new one is playing, to avoid any audible gap from premature GC).
-6. **Cache invalidation** — Library metadata is invalidated per-root-folder on explicit user-triggered "Rescan" (not polled automatically, to conserve the Drive API quota and avoid surprising background network activity on mobile). A track whose `modifiedTime` changed is re-fetched for tags; a track no longer returned by the scan is removed from the index; a track that 403/404s at *playback* time (not just scan time) is marked unavailable immediately and skipped, independent of the next rescan.
+6. **Cache invalidation** — Library metadata is invalidated on rescan: automatically once per session if the last scan is older than 12h, or on an explicit "Rescan" (v1.2 — §10.3; previously manual-only). A track whose `modifiedTime` changed is re-fetched for tags; a track no longer returned by the scan is removed from the index; a track that 403/404s at *playback* time (not just scan time) is marked unavailable immediately and skipped, independent of the next rescan.
 
 ---
 
@@ -202,7 +210,9 @@ Google Drive API v3 and GIS both support CORS natively for browser-based clients
 
 ## 4. Google Drive Ingestion & Metadata Pipeline
 
-### 4.1 Root folder registration (manual paste)
+### 4.1 Root folder registration (manual paste) — superseded in v1.2
+
+> **v1.2:** the paste flow below is removed. The root folder ID comes from `VITE_ROOT_FOLDER_ID` at build time (§10.2). The `files.get` validation call survives as the access check (§10.4). Kept for history.
 
 User pastes a Drive folder URL (e.g., `https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp...`) into a settings field. Client-side regex extracts the folder ID:
 
@@ -286,7 +296,7 @@ This store is intentionally schema-versioned (`IDBOpenDBRequest.onupgradeneeded`
 
 ### 4.5 Rescan / cache invalidation
 
-Rescanning is **user-triggered only** (an explicit "Rescan library" action per root folder), not polled in the background — this avoids surprising mobile data usage and keeps Drive API quota consumption predictable. A rescan re-walks the tree (§4.2), then reconciles:
+~~Rescanning is user-triggered only.~~ **v1.2:** rescanning runs automatically at most once per session (after the first token is acquired, if the last scan is > 12h old) and on an explicit "Rescan library" action available to every user (§10.3). Every rescan first runs the access check (§10.4). A rescan re-walks the tree (§4.2), then reconciles:
 - New file IDs → inserted, tags extracted.
 - Existing file IDs with changed `modifiedTime` → tags re-extracted (file content may have changed).
 - Previously-indexed file IDs no longer returned → removed from `tracks` and purged from any active queue.
@@ -419,6 +429,7 @@ On load, the UI restores the full queue and shows the last track/position **inst
 | 403 quota exhaustion during scan | Scan pauses, shows "Retrying in Ns…" with exponential backoff + jitter |
 | 403 insufficient permissions on a specific file (revoked share, moved out of folder) | Track marked unavailable in library + auto-skipped if in queue; toast notification |
 | Network drop mid-fetch | Retry banner with manual "Retry" button; no partial-blob resumption in v1 (whole fetch restarts) |
+| (v1.2) Root folder not readable by this account (403/404 on access check) | Device's cached library + playback session wiped; "no access" screen naming the signed-in account, with **Switch account** (§10.4) |
 | Silent token renewal fails (grant revoked / no Google session) | `AuthState.status = 'expired'`; visible "Sign in to Drive" banner, playback of already-loaded blobs unaffected |
 
 ---
@@ -431,7 +442,8 @@ On load, the UI restores the full queue and shows the last track/position **inst
 |---|---|---|
 | OAuth access token | JS memory (`AuthState.accessToken`) only | No — silently re-acquired via `prompt: ''` |
 | Track/folder metadata index | `IndexedDB` | Yes |
-| Root folder list | `localStorage` | Yes |
+| ~~Root folder list~~ (v1.2: build-time `VITE_ROOT_FOLDER_ID`, not user data) | — | — |
+| Sign-in marker / no-access marker (v1.2) | `localStorage` | Yes, until sign-out or wipe |
 | Playback queue/position/volume | `localStorage` | Yes |
 | Audio bytes | In-memory `Blob` (current ± prefetched-next track only) | No (never written to disk in v1) |
 
@@ -478,7 +490,11 @@ Every `URL.createObjectURL(blob)` has an explicit paired `URL.revokeObjectURL(ur
 | 3 | User skips tracks while a prefetch for a different track is in-flight | In-flight fetch aborted via `AbortController`; new fetch started for the actually-needed track |
 | 4 | Network drop mid-fetch (any size) | Fetch rejects; retry banner shown; no partial-blob resume (full restart) |
 | 5 | 403 quota exhaustion during library scan | Exponential backoff + jitter; visible "retrying" state; scan resumes from the paginated point it was interrupted at |
-| 6 | File permission revoked / moved out of root folder after indexing | 403/404 at next access (scan or playback) marks it unavailable immediately; auto-skip if queued; fully reconciled on next manual rescan |
+| 6 | File permission revoked / moved out of root folder after indexing | 403/404 at next access (scan or playback) marks it unavailable immediately; auto-skip if queued; fully reconciled on next rescan |
+| 11 | (v1.2) Root folder share revoked for a user who has a cached library | Next access check (sign-in or rescan) 403/404s → local library + queue wiped → "no access" screen |
+| 12 | (v1.2) Test user signs in but folder was never shared with them | Access check 404s → "no access" screen with their email + Switch account; nothing is cached |
+| 13 | (v1.2) Network error during the access check | Treated as transient — no wipe; library stays usable, rescan reports an error |
+| 14 | (v1.2) Upgrading a device that has v1.1 data for other pasted roots | Data for any root other than `VITE_ROOT_FOLDER_ID` is purged on first load; legacy root-list key removed |
 | 7 | iOS Safari backgrounds tab during active playback | Native `<audio>` element continues playing in background (iOS permits this for an element already playing from a user gesture); MediaSession lock-screen controls remain responsive |
 | 8 | iOS reclaims a long-backgrounded, paused (non-playing) tab | On relaunch, `PlaybackSession` restores queue/position instantly from `localStorage`; user must tap Play to resume (silent token re-acquisition happens at that point) |
 | 9 | Multiple tabs open simultaneously, same account | Each tab holds its own in-memory token and `<audio>` element; `localStorage` writes are last-write-wins across tabs — **documented v1 limitation**, no `BroadcastChannel` coordination |
@@ -543,6 +559,63 @@ IndexedDB schema bump follows the existing versioned-upgrade path (§4.4) — ad
 - **Native Google Docs** as a lyrics source (`application/vnd.google-apps.document`). Only real `text/plain`/`.lrc` files are read. (A Doc would require an `files.export` fetch path, not the `alt=media` range-fetch used everywhere else — out of proportion to this feature.)
 - **`.lrc` timestamp parsing / sync-scroll / karaoke-style highlighting.** Both `.txt` and `.lrc` render as plain static text in v1.1.
 - **Video storage/playback** (new-reqts.md #3). The scan filter is not widened to `video/*`; no placeholder rows are added for existing video files (e.g. `sarali-5.mp4`). Fully deferred to a future phase.
+
+---
+
+## 10. Family Sharing (v1.2)
+
+### 10.1 Access model
+
+There are no roles. Anyone who can sign in sees the same library and can do the same things: browse, play, read text files, rescan, sign out. Nobody can change Drive content through the app — the only scope is `drive.readonly` (§7.2).
+
+A person can use the app if, and only if, **both** hold:
+1. Their Google account is on the OAuth consent screen's **test-user list** (Testing mode, ≤100 users — §3.2). Otherwise Google blocks sign-in at consent.
+2. The configured root folder is **shared with that account**. The owner should share as **Viewer**: an Editor could still modify files directly in Google Drive, outside the app.
+
+Operational consequences (documented, accepted):
+- Onboarding a family member is two manual steps: add as test user, share the folder.
+- Testing-mode grants for sensitive/restricted scopes expire after 7 days; users see Google's consent popup roughly weekly. Not avoidable without app verification.
+
+### 10.2 Configured library
+
+- `VITE_ROOT_FOLDER_ID` (build-time env var) is the single library root. The app fails fast with a clear message if it is unset.
+- The paste-a-folder UI, `src/db/rootFolders.ts`, `extractFolderId`, and add/remove root actions are removed.
+- New subfolders/files added inside the root in Drive need no redeploy — they appear after the next rescan. Changing the root itself requires a rebuild + redeploy.
+- Migration: on load, IndexedDB data belonging to any other root ID is purged and the legacy `swaranidhi:rootFolders:v1` key is removed.
+
+### 10.3 Rescan
+
+- **Automatic:** once per app session, immediately after the first successful access check, if `ScanState.lastScannedAtEpochMs` is null or older than `AUTO_RESCAN_INTERVAL_MS` (12h). Because GIS cannot obtain a token without a user gesture (see `App.tsx`), "on open" in practice means "on the first tap that acquires a token" (Reconnect or Play).
+- **Manual:** a "Rescan library" button in Settings, available to every user.
+- Both paths run the access check first (§10.4), then the existing reconcile logic (§4.5).
+
+### 10.4 Access check, no-access screen and revocation
+
+After each token acquisition (once per session) and before every rescan:
+
+```
+GET https://www.googleapis.com/drive/v3/files/{VITE_ROOT_FOLDER_ID}?fields=id,name,mimeType
+GET https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)
+```
+
+- `about` works under `drive.readonly`; its email is shown in Settings ("Signed in as …") and on the no-access screen. No extra scope is added.
+- **200 and a folder** → access OK: sign-in marker set, no-access marker cleared.
+- **404, or 403 `insufficientFilePermissions`** → access denied: wipe the device (all IndexedDB stores + all `swaranidhi:*` `localStorage` keys, including the playback session), record a no-access marker with the account email, reload.
+- **Any other failure** (network, 5xx, rate limit after backoff) → transient: no wipe.
+
+The check exists because `files.list` with `'<id>' in parents` on a folder the user cannot read returns an **empty list**, not an error — a rescan alone would silently empty the library instead of detecting revocation.
+
+No-access screen: *"This Google account (x@gmail.com) doesn't have access to the music library. Ask the person who shares it with you, or sign in with a different account."* + **Switch account** (`requestAccessToken({ prompt: 'select_account' })`).
+
+### 10.5 Sign-in page and session
+
+- **Sign-in page** (app name + "Sign in with Google" only) is shown when there is no sign-in marker: first visit on a device, after Sign out, or after a wipe. It requests a token with `prompt: 'select_account'` so the user picks the right Google account.
+- **Returning visits** skip the sign-in page and render the cached library immediately (§2.3/§6.3); a token is obtained on the first Drive-needing tap.
+- **Sign out** (Settings) clears the in-memory token, wipes the device as in §10.4 (without setting the no-access marker) and reloads to the sign-in page. The OAuth grant is **not** revoked, so the user's other devices are unaffected.
+
+### 10.6 Text files
+
+Unchanged from §9: a `.txt`/`.lrc` with a same-name audio file in the same folder is shown only as that track's lyrics; any other `.txt`/`.lrc` is a standalone readable entry. Files are assumed UTF-8 (`Response.text()`). Opening one never affects playback.
 
 ---
 
@@ -637,6 +710,15 @@ interface ScanState {
   status: 'idle' | 'scanning' | 'error';
   lastError?: string;
 }
+
+// v1.2 — §10.4
+type LibraryAccess =
+  | { status: 'unknown' }                              // not yet checked this session
+  | { status: 'ok'; email: string | null; rootFolderName: string }
+  | { status: 'denied'; email: string | null };
+
+// v1.2 — §10.3
+const AUTO_RESCAN_INTERVAL_MS = 12 * 60 * 60 * 1000;
 
 // Reserved extension point for the deferred (v2) offline LRU blob cache.
 // v1 call sites are written against this interface so introducing real

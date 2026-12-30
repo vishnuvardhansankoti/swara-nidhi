@@ -58,6 +58,14 @@ class AuthClient {
     return this.requestToken('consent')
   }
 
+  /**
+   * Sign-in page / Switch account (PRD.md §10.5): shows Google's account chooser so the
+   * user can pick which Google account to use; consent is added by Google if needed.
+   */
+  async selectAccount(): Promise<void> {
+    return this.requestToken('select_account')
+  }
+
   /** Silent renewal: no UI, succeeds only with an active Google session + prior grant. */
   async renewSilently(): Promise<void> {
     return this.requestToken('')
@@ -78,7 +86,7 @@ class AuthClient {
     }
   }
 
-  private requestToken(prompt: '' | 'consent'): Promise<void> {
+  private requestToken(prompt: '' | 'consent' | 'select_account'): Promise<void> {
     // Coalesce concurrent callers (e.g. two Drive calls 401'ing at once) into one request.
     if (this.pendingRequest) return this.pendingRequest
 

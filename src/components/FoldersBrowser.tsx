@@ -1,6 +1,14 @@
 import { useState } from 'react'
 import type { FolderNode } from '../state/folderTree'
 import type { IndexedDBLyricsOnlyRecord, IndexedDBTrackRecord } from '../types'
+import {
+  DownloadToDeviceButton,
+  OfflineBadge,
+  OfflineToggleButton,
+  ROW_ACTIONS,
+  TrackSaveButtons,
+  type SaveActions,
+} from './SaveButtons'
 
 interface Props {
   tree: FolderNode[]
@@ -10,6 +18,7 @@ interface Props {
   onPlay: (trackIds: string[], startTrackId: string) => void
   onShuffleFolder: (trackIds: string[]) => void
   onOpenLyricsOnly: (entry: IndexedDBLyricsOnlyRecord) => void
+  save: SaveActions
 }
 
 function formatDuration(seconds: number | null): string {
@@ -27,6 +36,7 @@ export function FoldersBrowser({
   onPlay,
   onShuffleFolder,
   onOpenLyricsOnly,
+  save,
 }: Props) {
   const [path, setPath] = useState<FolderNode[]>([])
 
@@ -62,6 +72,30 @@ export function FoldersBrowser({
             </button>
           </span>
         ))}
+        {current && (
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              onClick={() => save.toggleFolderOffline(current, path.length - 1)}
+              disabled={save.busy}
+              title="Keep this folder inside the app, to play without internet"
+              className={`rounded-full px-3 py-1 text-xs font-medium disabled:opacity-50 ${
+                save.folderOfflineStatus(current) === 'all'
+                  ? 'bg-emerald-600 text-slate-950 hover:bg-emerald-500'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              {save.folderOfflineStatus(current) === 'all' ? '✈ Saved offline' : '✈ Keep offline'}
+            </button>
+            <button
+              onClick={() => save.downloadFolder(current, path.length - 1)}
+              disabled={save.busy}
+              title="Save this folder's files to a folder on your device"
+              className="rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            >
+              ⬇ Download folder
+            </button>
+          </div>
+        )}
       </div>
 
       <ul className="divide-y divide-slate-800">
@@ -76,9 +110,12 @@ export function FoldersBrowser({
             </div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm text-slate-100">{node.name}</p>
-              <p className="text-xs text-slate-400">{node.allTrackIds.length} tracks</p>
+              <p className="text-xs text-slate-400">
+                {node.allTrackIds.length} tracks
+                {save.folderOfflineStatus(node) === 'all' && <OfflineBadge />}
+              </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
+            <div className={ROW_ACTIONS}>
               <button
                 onClick={(e) => {
                   e.stopPropagation()
@@ -99,6 +136,12 @@ export function FoldersBrowser({
               >
                 🔀
               </button>
+              <OfflineToggleButton
+                status={save.folderOfflineStatus(node)}
+                onClick={() => save.toggleFolderOffline(node, path.length)}
+                disabled={save.busy}
+              />
+              <DownloadToDeviceButton onClick={() => save.downloadFolder(node, path.length)} disabled={save.busy} />
             </div>
           </li>
         ))}
@@ -109,7 +152,7 @@ export function FoldersBrowser({
             <li
               key={track.id}
               onClick={() => onPlay(current!.allTrackIds, track.id)}
-              className={`flex cursor-pointer items-center gap-3 px-4 py-2 hover:bg-slate-800/60 ${
+              className={`group flex cursor-pointer items-center gap-3 px-4 py-2 hover:bg-slate-800/60 ${
                 isActive ? 'bg-slate-800' : ''
               } ${track.availability === 'unavailable' ? 'opacity-40' : ''}`}
             >
@@ -123,10 +166,12 @@ export function FoldersBrowser({
               <div className="min-w-0 flex-1">
                 <p className={`truncate text-sm ${isActive ? 'text-emerald-400' : 'text-slate-100'}`}>
                   {track.tags.title ?? track.name}
+                  {save.isTrackOffline(track.id) && <OfflineBadge />}
                 </p>
                 <p className="truncate text-xs text-slate-400">{track.tags.artist ?? ''}</p>
               </div>
               <span className="shrink-0 text-xs text-slate-500">{formatDuration(track.tags.durationSeconds)}</span>
+              <TrackSaveButtons track={track} save={save} />
             </li>
           )
         })}

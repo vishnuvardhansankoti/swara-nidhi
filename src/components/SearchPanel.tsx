@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { IndexedDBLyricsOnlyRecord, IndexedDBTrackRecord } from '../types'
+import { DownloadToDeviceButton, OfflineBadge, OfflineToggleButton, type SaveActions } from './SaveButtons'
 
 interface Props {
   tracks: IndexedDBTrackRecord[]
@@ -7,6 +8,7 @@ interface Props {
   currentTrackId: string | null
   onPlay: (trackIds: string[], startTrackId: string) => void
   onViewLyrics: (fileId: string, title: string, subtitle?: string) => void
+  save: SaveActions
 }
 
 type Row =
@@ -18,7 +20,7 @@ type Row =
  * single row per mp3+txt combination (a paired `Track` already carries `lyricsFileId`),
  * offering both "play" and "view lyrics" actions where available.
  */
-export function SearchPanel({ tracks, lyricsOnly, currentTrackId, onPlay, onViewLyrics }: Props) {
+export function SearchPanel({ tracks, lyricsOnly, currentTrackId, onPlay, onViewLyrics, save }: Props) {
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
 
@@ -105,6 +107,7 @@ export function SearchPanel({ tracks, lyricsOnly, currentTrackId, onPlay, onView
                 <div className="min-w-0 flex-1">
                   <p className={`truncate text-sm ${isActive ? 'text-emerald-400' : 'text-slate-100'}`}>
                     {track.name}
+                    {save.isTrackOffline(track.id) && <OfflineBadge />}
                   </p>
                   <p className="truncate text-xs text-slate-400">{track.folderPath.join(' / ')}</p>
                 </div>
@@ -125,6 +128,16 @@ export function SearchPanel({ tracks, lyricsOnly, currentTrackId, onPlay, onView
                   >
                     📄
                   </button>
+                )}
+                {track.availability === 'available' && (
+                  <>
+                    <OfflineToggleButton
+                      status={save.isTrackOffline(track.id) ? 'all' : 'none'}
+                      onClick={() => save.toggleTrackOffline(track)}
+                      disabled={save.busy}
+                    />
+                    <DownloadToDeviceButton onClick={() => save.downloadTrack(track)} disabled={save.busy} />
+                  </>
                 )}
               </li>
             )

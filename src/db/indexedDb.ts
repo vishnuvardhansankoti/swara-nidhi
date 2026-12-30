@@ -1,8 +1,15 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { DriveFolderNode, IndexedDBLyricsOnlyRecord, IndexedDBTrackRecord, ScanState } from '../types'
+import type {
+  CachedLyricsRecord,
+  CacheEntry,
+  DriveFolderNode,
+  IndexedDBLyricsOnlyRecord,
+  IndexedDBTrackRecord,
+  ScanState,
+} from '../types'
 
 const DB_NAME = 'swaranidhi'
-const DB_VERSION = 2
+const DB_VERSION = 3
 
 interface SwaranidhiDB extends DBSchema {
   tracks: {
@@ -25,7 +32,19 @@ interface SwaranidhiDB extends DBSchema {
     value: IndexedDBLyricsOnlyRecord
     indexes: { 'by-root': string }
   }
+  // v1.3 — PRD.md §5.6 / §12: audio saved for offline playback, keyed by Drive file ID.
+  blobCache: {
+    key: string
+    value: CacheEntry
+  }
+  // v1.3 — PRD.md §12: lyrics text saved for offline viewing, keyed by Drive file ID.
+  lyricsCache: {
+    key: string
+    value: CachedLyricsRecord
+  }
 }
+
+const ALL_STORES = ['tracks', 'folders', 'scanState', 'lyricsOnly', 'blobCache', 'lyricsCache'] as const
 
 let dbPromise: Promise<IDBPDatabase<SwaranidhiDB>> | null = null
 
@@ -53,6 +72,14 @@ function getDb() {
         if (!db.objectStoreNames.contains('lyricsOnly')) {
           const lyricsOnly = db.createObjectStore('lyricsOnly', { keyPath: 'id' })
           lyricsOnly.createIndex('by-root', 'rootFolderId')
+        }
+
+        if (!db.objectStoreNames.contains('blobCache')) {
+          db.createObjectStore('blobCache', { keyPath: 'key' })
+        }
+
+        if (!db.objectStoreNames.contains('lyricsCache')) {
+          db.createObjectStore('lyricsCache', { keyPath: 'fileId' })
         }
       },
     })
@@ -140,17 +167,11 @@ export async function deleteLyricsOnlyByIds(ids: string[]): Promise<void> {
   await Promise.all([...ids.map((id) => tx.store.delete(id)), tx.done])
 }
 
-/** Empties every store — used by sign-out and access-revocation wipes (PRD.md §10.4). */
+/** Empties every store (offline audio and lyrics included) — used by sign-out and access-revocation wipes (PRD.md §10.4). */
 export async function clearAllData(): Promise<void> {
   const db = await getDb()
-  const tx = db.transaction(['tracks', 'folders', 'scanState', 'lyricsOnly'], 'readwrite')
-  await Promise.all([
-    tx.objectStore('tracks').clear(),
-    tx.objectStore('folders').clear(),
-    tx.objectStore('scanState').clear(),
-    tx.objectStore('lyricsOnly').clear(),
-    tx.done,
-  ])
+  const tx = db.transaction([...ALL_STORES], 'readwrite')
+  await Promise.all([...ALL_STORES.map((name) => tx.objectStore(name).clear()), tx.done])
 }
 
 /** v1.2 migration: drop data for any root other than the configured one (PRD.md §10.2). */
@@ -166,4 +187,55 @@ export async function purgeRootsOtherThan(keepRootFolderId: string): Promise<voi
   for (const root of roots) {
     if (root !== keepRootFolderId) await deleteRoot(root)
   }
+}
+
+// --- Offline copies (PRD.md §12) ------------------------------------------------------
+
+export async function getCacheEntry(key: string): Promise<CacheEntry | undefined> {
+  const db = await getDb()
+  return db.get('blobCache', key)
+}
+
+export async function putCacheEntry(entry: CacheEntry): Promise<void> {
+  const db = await getDb()
+  await db.put('blobCache', entry)
+}
+
+/** Every saved entry. Blobs read from IndexedDB are disk-backed handles, not loaded into memory. */
+export async function getAllCacheEntries(): Promise<CacheEntry[]> {
+  const db = await getDb()
+  return db.getAll('blobCache')
+}
+
+export async function deleteCacheEntries(keys: string[]): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction('blobCache', 'readwrite')
+  await Promise.all([...keys.map((k) => tx.store.delete(k)), tx.done])
+}
+
+export async function getCachedLyrics(fileId: string): Promise<CachedLyricsRecord | undefined> {
+  const db = await getDb()
+  return db.get('lyricsCache', fileId)
+}
+
+export async function putCachedLyrics(record: CachedLyricsRecord): Promise<void> {
+  const db = await getDb()
+  await db.put('lyricsCache', record)
+}
+
+export async function getAllCachedLyricsIds(): Promise<string[]> {
+  const db = await getDb()
+  return db.getAllKeys('lyricsCache')
+}
+
+export async function deleteCachedLyrics(fileIds: string[]): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction('lyricsCache', 'readwrite')
+  await Promise.all([...fileIds.map((id) => tx.store.delete(id)), tx.done])
+}
+
+export async function clearOfflineCopies(): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(['blobCache', 'lyricsCache'], 'readwrite')
+  await Promise.all([tx.objectStore('blobCache').clear(), tx.objectStore('lyricsCache').clear(), tx.done])
 }

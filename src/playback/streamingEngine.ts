@@ -4,7 +4,11 @@ import { LARGE_FILE_THRESHOLD_BYTES, type Track } from '../types'
 
 export type DownloadProgress = (loadedBytes: number, totalBytes: number | null) => void
 
-/** Whole-file blob fetch — the only streaming path in v1 (PRD.md section 5). */
+/**
+ * Whole-file blob fetch (PRD.md section 5). Serves the offline copy when the track was
+ * saved offline (§12) — no network or sign-in needed then. Streamed tracks are not written
+ * to the cache; only an explicit "save offline" does that.
+ */
 export async function fetchTrackBlob(track: Track, signal: AbortSignal, onProgress?: DownloadProgress): Promise<Blob> {
   const cached = await cacheProvider.getTrackBlob(track.id)
   if (cached) return cached
@@ -14,9 +18,7 @@ export async function fetchTrackBlob(track: Track, signal: AbortSignal, onProgre
   if (!res.ok) throw await DriveApiError.fromResponse(res)
 
   if (!res.body || !onProgress) {
-    const blob = await res.blob()
-    void cacheProvider.putTrackBlob(track.id, blob, track.modifiedTime)
-    return blob
+    return res.blob()
   }
 
   const totalBytes = Number(res.headers.get('Content-Length')) || track.sizeBytes || null
@@ -32,9 +34,7 @@ export async function fetchTrackBlob(track: Track, signal: AbortSignal, onProgre
     onProgress(loadedBytes, totalBytes)
   }
 
-  const blob = new Blob(chunks as BlobPart[], { type: track.mimeType })
-  void cacheProvider.putTrackBlob(track.id, blob, track.modifiedTime)
-  return blob
+  return new Blob(chunks as BlobPart[], { type: track.mimeType })
 }
 
 /**

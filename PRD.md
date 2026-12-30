@@ -446,6 +446,7 @@ On load, the UI restores the full queue and shows the last track/position **inst
 | Sign-in marker / no-access marker (v1.2) | `localStorage` | Yes, until sign-out or wipe |
 | Playback queue/position/volume | `localStorage` | Yes |
 | Audio bytes | In-memory `Blob` (current ± prefetched-next track only) | No (never written to disk in v1) |
+| Offline copies (v1.3, §12): audio + lyrics the user chose to keep | `IndexedDB` `blobCache` / `lyricsCache` | Yes, until removed, sign-out or wipe |
 
 No data of any kind leaves the browser except outbound calls to `accounts.google.com` (auth) and `www.googleapis.com` (Drive API) — there is no first-party backend to send data to.
 
@@ -618,6 +619,33 @@ No-access screen: *"This Google account (x@gmail.com) doesn't have access to the
 Unchanged from §9: a `.txt`/`.lrc` with a same-name audio file in the same folder is shown only as that track's lyrics; any other `.txt`/`.lrc` is a standalone readable entry. Files are assumed UTF-8 (`Response.text()`). Opening one never affects playback.
 
 ---
+
+## 11. Save to Device for Offline Listening (v1.3)
+
+Users can save a single track or a whole folder (recursively) from Drive to their own device and play it later with any local music player, with no internet connection. Implementation: `src/download/localDownload.ts`, `src/state/useDownloads.ts`, `src/components/DownloadStatus.tsx`.
+
+- **Entry points:** ⬇ on each track row in the Library, Folders and Search tabs and on each folder row (shown on hover with a mouse, always shown on touch screens), plus **⬇ Download folder** in the Folders breadcrumb bar for the folder you are viewing.
+- **Choosing a location:** where the File System Access API exists (Chromium desktop, some Android builds), `showDirectoryPicker()` lets the user pick any folder. The browser remembers the last location (`id: 'swaranidhi-downloads'`). The selected Drive folder is recreated inside it, subfolders included (picking `Music` for `Album` gives `Music/Album/...`).
+- **Fallback (Safari, Firefox, iOS):** each file goes through the browser's normal download flow, into the browser's download folder or wherever the browser asks. Subfolders cannot be created there, so files land in one flat folder.
+- **What is saved:** audio files under their original Drive filenames, plus each paired lyrics file renamed to the audio file's base name (`Song.mp3` + `Song.lrc`) so local players pick it up. Lyrics-only files are included in folder downloads. Characters that are illegal in filenames are replaced with `_`. Unavailable entries are skipped.
+- **Memory and integrity:** with the folder picker, file contents stream straight to disk and are never held in memory as a whole. `createWritable()` writes to a swap file, so a cancelled or failed download never leaves a truncated file behind.
+- **Resume:** files already in the destination with the expected byte size are skipped, so running the same folder download again resumes it.
+- **One job at a time:** a floating card shows progress and has a Cancel button. Per-file failures are listed at the end and do not stop the rest of the job.
+- **Privacy note (§7 / §10.4):** saved files are ordinary files the user chose to keep. Sign-out or losing access wipes app data only, not files saved to the device.
+
+## 12. Offline Playback in the App (v1.3)
+
+The other way to save for offline listening: the files stay inside swaranidhi and play in it with no connection. Unlike §11, this works in every browser, iPhone included. It implements the §5.6 `CacheProvider` for real (`src/playback/cacheProvider.ts`, `src/state/useOfflineLibrary.ts`).
+
+- **Entry points:** ✈ next to ⬇ on track and folder rows (Library, Folders, Search), plus **✈ Keep offline** in the Folders breadcrumb bar. The button is filled green when everything is saved, dark green when a folder is only partly saved. Saved tracks show a small ✈ after their title.
+- **Toggle:** ✈ on an unsaved or partly saved item saves what is missing. On a fully saved track it removes the copy at once; on a fully saved folder it asks first.
+- **Storage:** IndexedDB DB version 3 adds `blobCache` (audio `CacheEntry`, keyed by Drive file ID) and `lyricsCache` (`{ fileId, text }`). Saving calls `navigator.storage.persist()` so the browser does not evict copies under storage pressure. Running out of space shows as "Not enough storage space on this device" for each failed file.
+- **Explicit only:** streaming a track never writes it to the cache (the earlier `putTrackBlob` calls in `fetchTrackBlob` were removed), so disk use only grows when the user asks. `evictLeastRecentlyUsed` is implemented but never runs automatically.
+- **Playback:** `fetchTrackBlob` serves the offline copy before trying the network, so a saved track needs neither connection nor sign-in. `fetchLyricsText` does the same for lyrics. The app shell is already precached by the service worker, and the library index and album art are already in IndexedDB, so the app opens and plays saved tracks with no connection.
+- **Offline UX:** with no connection, a banner says that saved tracks still play, and the Library tab opens with **✈ Offline only** turned on. That toggle shows only saved tracks and lyrics, and Shuffle All / Play queue only those.
+- **Staying current:** after each rescan in a session, copies of files that are gone from Drive are deleted, and tracks whose Drive `modifiedTime` changed are quietly saved again in the background. The old copy keeps playing until the new one replaces it.
+- **Settings:** shows how many tracks are saved and how much space they take, with **Remove all**.
+- **Privacy (§7 / §10.4):** offline copies are app data. Sign-out and access-revocation wipes clear them along with the rest of the app's data (`clearAllData`).
 
 ## Appendix A — TypeScript Interfaces
 

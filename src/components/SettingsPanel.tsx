@@ -5,6 +5,10 @@ interface Props {
   email: string | null
   error: string | null
   onRescan: () => void
+  offlineTrackCount: number
+  offlineBytes: number
+  offlineBusy: boolean
+  onRemoveAllOffline: () => void
   onSignOut: () => void
   onClose: () => void
 }
@@ -19,7 +23,18 @@ function scanStatusText(scan: ScanState | null): string {
 }
 
 /** Settings (PRD.md §10.3/§10.5): library status, Rescan and Sign out — the same for every user. */
-export function SettingsPanel({ scanState, email, error, onRescan, onSignOut, onClose }: Props) {
+export function SettingsPanel({
+  scanState,
+  email,
+  error,
+  onRescan,
+  offlineTrackCount,
+  offlineBytes,
+  offlineBusy,
+  onRemoveAllOffline,
+  onSignOut,
+  onClose,
+}: Props) {
   const scanning = scanState?.status === 'scanning'
   return (
     <div className="fixed inset-0 z-20 flex items-start justify-center bg-black/60 p-4 pt-16">
@@ -44,6 +59,28 @@ export function SettingsPanel({ scanState, email, error, onRescan, onSignOut, on
         </div>
 
         {error && <p className="mb-4 text-sm text-red-400">{error}</p>}
+
+        <div className="mb-4 flex items-center justify-between rounded-lg bg-slate-800/60 px-3 py-2">
+          <div>
+            <p className="text-sm font-medium">✈ Saved offline</p>
+            <p className="text-xs text-slate-400">
+              {offlineTrackCount === 0
+                ? 'Nothing yet — use ✈ on a track or folder'
+                : `${offlineTrackCount} track${offlineTrackCount === 1 ? '' : 's'} · ${(offlineBytes / (1024 * 1024)).toFixed(0)} MB on this device`}
+            </p>
+          </div>
+          {offlineTrackCount > 0 && (
+            <button
+              onClick={() => {
+                if (window.confirm('Remove every offline copy from this device?')) onRemoveAllOffline()
+              }}
+              disabled={offlineBusy}
+              className="rounded-md bg-slate-700 px-3 py-1 text-sm hover:bg-slate-600 disabled:opacity-50"
+            >
+              Remove all
+            </button>
+          )}
+        </div>
 
         <div className="flex items-center justify-between rounded-lg bg-slate-800/60 px-3 py-2">
           <p className="text-sm text-slate-300">

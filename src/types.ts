@@ -95,15 +95,19 @@ export interface ScanState {
   lastError?: string
 }
 
-// Reserved extension point for the deferred (v2) offline LRU blob cache.
-// v1 call sites are written against this interface so real caching can be
-// introduced later with no changes outside the implementing module.
+// Offline audio copies (PRD.md §5.6 / §12), stored in IndexedDB `blobCache`.
 export interface CacheEntry {
   key: string // trackId
   blob: Blob
   sizeBytes: number
   lastAccessedEpochMs: number
   sourceModifiedTime: string
+}
+
+// Offline lyrics text (PRD.md §12), stored in IndexedDB `lyricsCache`.
+export interface CachedLyricsRecord {
+  fileId: string
+  text: string
 }
 
 export interface CacheProvider {

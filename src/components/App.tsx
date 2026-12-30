@@ -21,7 +21,7 @@ import { useOfflineLibrary } from '../state/useOfflineLibrary'
 import { buildFolderDownload, buildTracksDownload } from '../download/localDownload'
 import type { SaveActions } from './SaveButtons'
 import type { FolderNode } from '../state/folderTree'
-import type { IndexedDBLyricsOnlyRecord } from '../types'
+import type { IndexedDBLyricsOnlyRecord, IndexedDBTrackRecord } from '../types'
 
 function subscribeOnline(onChange: () => void) {
   window.addEventListener('online', onChange)
@@ -60,17 +60,32 @@ export default function App() {
   const isOnline = useIsOnline()
 
   // PRD.md §12: "Download to device" (real files) and "Keep offline" (inside the app).
-  const folderOfflineStatus = (node: FolderNode): 'none' | 'some' | 'all' => {
-    const ids = node.allTrackIds.filter((id) => tracksById.get(id)?.availability === 'available')
-    const saved = ids.filter((id) => offline.audio.has(id)).length
-    if (ids.length === 0 || saved === 0) return 'none'
-    return saved === ids.length ? 'all' : 'some'
+  const tracksOfflineStatus = (tracks: IndexedDBTrackRecord[]): 'none' | 'some' | 'all' => {
+    const available = tracks.filter((t) => t.availability === 'available')
+    const saved = available.filter((t) => offline.audio.has(t.id)).length
+    if (available.length === 0 || saved === 0) return 'none'
+    return saved === available.length ? 'all' : 'some'
   }
+  const folderOfflineStatus = (node: FolderNode) =>
+    tracksOfflineStatus(node.allTrackIds.map((id) => tracksById.get(id)).filter((t) => t != null))
   const refreshOffline = () => void offline.refresh()
   const save: SaveActions = {
     busy: downloads.isRunning,
     isTrackOffline: offline.isTrackOffline,
     folderOfflineStatus,
+    tracksOfflineStatus,
+    downloadTracks: (label, tracks) =>
+      void downloads.startDownload({ label, destination: 'device', buildItems: () => buildTracksDownload(tracks) }),
+    toggleTracksOffline: (label, tracks) => {
+      const items = buildTracksDownload(tracks)
+      if (tracksOfflineStatus(tracks) === 'all') {
+        if (window.confirm(`Remove the offline copies of ${label.toLowerCase()} from this device?`)) {
+          void offline.remove(items)
+        }
+        return
+      }
+      void downloads.startDownload({ label, destination: 'app', buildItems: () => items, onFinished: refreshOffline })
+    },
     downloadTrack: (track) =>
       void downloads.startDownload({
         label: track.tags.title ?? track.name,
@@ -325,6 +340,7 @@ export default function App() {
             tracksById={tracksById}
             onReorder={player.reorderQueue}
             onRemove={player.removeFromQueue}
+            save={save}
           />
         )}
       </main>

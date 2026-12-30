@@ -12,6 +12,10 @@ export interface SaveActions {
   downloadFolder: (node: FolderNode, depth: number) => void
   toggleFolderOffline: (node: FolderNode, depth: number) => void
   folderOfflineStatus: (node: FolderNode) => 'none' | 'some' | 'all'
+  /** Any list of tracks, e.g. the play queue (files land flat, no subfolders). */
+  downloadTracks: (label: string, tracks: IndexedDBTrackRecord[]) => void
+  toggleTracksOffline: (label: string, tracks: IndexedDBTrackRecord[]) => void
+  tracksOfflineStatus: (tracks: IndexedDBTrackRecord[]) => 'none' | 'some' | 'all'
 }
 
 // Shown on hover with a mouse, always shown on touch screens.
